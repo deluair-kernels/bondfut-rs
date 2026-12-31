@@ -122,7 +122,10 @@ impl Contract {
             ZT | ZF | ZN | TN | ZB | UB => {
                 let step = if matches!(self, ZT | ZF) { 1 } else { 3 };
                 let t = months / step * step;
-                let half = (c * 800.).round() / 1600.;
+                // Compare the unscaled input against the decimal midpoint.
+                // For example 0.035625 * 800 rounds just below 28.5.
+                let units = (c * 800.).floor();
+                let half = (units + f64::from(c >= (units + 0.5) / 800.)) / 1600.;
                 let n = (t + 5) / 6;
                 let f = f64::from(t - (n - 1) * 6) / 6.;
                 let p = 1.03_f64.powi(1 - n);
@@ -149,10 +152,13 @@ impl Contract {
             Schatz | Bobl | Bund => 0.06,
             _ => return Err("expected German contract"),
         };
-        if m <= d || c < 0. || start.is_some_and(|s| s > d) {
+        if m <= d || !c.is_finite() || c < 0. || start.is_some_and(|s| s > d) {
             return Err("invalid German cash flows");
         }
         let (prev, next, n) = period(d, m, 12);
+        if start.is_some_and(|s| s < prev.shift(-12)) {
+            return Err("interest start outside first coupon window");
+        }
         let a = |s: Date| {
             f64::from(s.until(prev))
                 / f64::from(if s > prev {
@@ -224,11 +230,17 @@ pub fn jgb(rate: f64, months: i32, payments: i32, next: i32, before_first: bool)
     let growth = power(payments + extra) / SCALE - SCALE;
     let numerator = (a * 100 / 6) * growth / SCALE + 100 * SCALE;
     let full = power(months / 6);
-    let df = if months % 6 == 0 {
-        full / SCALE
-    } else {
-        (full as f64 / SCALE as f64 * 1.03_f64.powf(f64::from(months % 6) / 6.)).floor() as i128
-    };
+    // floor(10^18 * (103/100)^(r/6)), r=0..5. Keep 18 guard-scale
+    // digits in both operands before the required ten-place truncation.
+    const ROOTS: [i128; 6] = [
+        1_000_000_000_000_000_000,
+        1_004_938_622_031_196_978,
+        1_009_901_634_049_960_980,
+        1_014_889_156_509_221_946,
+        1_019_901_310_456_781_308,
+        1_024_938_217_538_249_838,
+    ];
+    let df = (full / 100) * ROOTS[(months % 6) as usize] / 10_i128.pow(26);
     let accrued = a * i128::from(6 - next + 6 * extra) / 1200;
     let units = numerator * SCALE / (df * 100) - accrued;
     checked((units / 10000) as f64 / 1e6)

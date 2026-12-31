@@ -1,0 +1,4 @@
+id,issue,maturity,original_months,outstanding,approved,coupon,clean,accrued,delivery_accrued,repo,payments
+Bund-2013,2003-01-01,2013-07-04,126,10000000000,true,0.0375,96.30,0.5342465753424658,0.6986301369863014,0.021,
+missing,2003-01-01,2013-07-04,126,10000000000,true,0.0375,NaN,0,0,0.021,
+short,2003-01-01,2009-07-04,78,10000000000,true,0.0375,98,0,0,0.021,

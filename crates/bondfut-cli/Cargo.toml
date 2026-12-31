@@ -8,6 +8,7 @@ default-run = "bondfut"
 
 [dependencies]
 bondfut-core = { path = "../bondfut-core" }
+serde_json = "1"
 
 [[bin]]
 name = "bondfut"

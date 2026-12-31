@@ -2,13 +2,14 @@
 //! independent +/-1 shocks. Loadings map those shocks to correlated bond P&L.
 use crate::Result;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
 pub struct Delivery {
     /// Discounted short delivery profit at the central state (minus BNOC).
     pub profit: f64,
     /// Discounted invoice minus cash price change for each factor per step.
     pub loading: [f64; 3],
     /// Transitory discounted cash changes after the futures close. Only for wild cards.
+    #[serde(default)]
     pub after_close: [f64; 3],
 }
 impl Delivery {
@@ -41,7 +42,7 @@ impl Delivery {
                 .all(|x| x.is_finite())
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum Window {
     WildCard,
     Settlement,
@@ -54,7 +55,7 @@ pub struct Exercise<'a> {
     pub window: Window,
     pub bonds: &'a [Delivery],
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Value {
     pub fixed: f64,
     pub quality: f64,
@@ -101,7 +102,10 @@ pub fn value(events: &[Exercise<'_>]) -> Result<Value> {
     } else {
         solve(events, &mut work)
     };
-    if !optimal.is_finite() || !switch.is_finite() || !early.is_finite() {
+    if ![optimal, switch - fixed, early - switch, optimal - early]
+        .iter()
+        .all(|v| v.is_finite())
+    {
         return Err("option overflow");
     }
     Ok(Value {
@@ -165,4 +169,62 @@ fn solve(mut events: &[Exercise<'_>], v: &mut [f64]) -> f64 {
         }
     }
     v[0]
+}
+
+/// Joint, one-step PCA calibration. Each input column is a synchronous series
+/// of *price changes*, including futures if its settlement is still floating.
+/// Use a single fit for all instruments so the factor coordinates agree.
+#[derive(Debug, serde::Serialize)]
+pub struct Calibration {
+    pub loadings: Vec<[f64; 3]>,
+    pub explained_fraction: f64,
+    pub rank: usize,
+}
+
+pub fn calibrate(changes: &[Vec<f64>]) -> Result<Calibration> {
+    use nalgebra::DMatrix;
+    let n = changes.first().ok_or("no price changes")?.len();
+    if n < 2
+        || changes
+            .iter()
+            .any(|v| v.len() != n || v.iter().any(|x| !x.is_finite()))
+    {
+        return Err("expected aligned finite price changes");
+    }
+    let means: Vec<_> = changes
+        .iter()
+        .map(|v| v.iter().sum::<f64>() / n as f64)
+        .collect();
+    let data = DMatrix::from_fn(n, changes.len(), |i, j| changes[j][i] - means[j]);
+    let scale = data.amax();
+    if scale == 0. || !data.iter().all(|x| x.is_finite()) {
+        return Err("degenerate calibration");
+    }
+    let svd = (data / scale)
+        .try_svd(false, true, 1e-15, 1000)
+        .ok_or("calibration failed")?;
+    let s = &svd.singular_values;
+    let rank = svd.rank(s[0] * (n.max(changes.len()) as f64) * f64::EPSILON);
+    let vt = svd.v_t.ok_or("missing factor vectors")?;
+    let norm = scale / ((n - 1) as f64).sqrt();
+    let loadings: Vec<_> = (0..changes.len())
+        .map(|j| {
+            std::array::from_fn(|i| {
+                if i < rank {
+                    norm * vt[(i, j)] * s[i]
+                } else {
+                    0.
+                }
+            })
+        })
+        .collect();
+    if !loadings.iter().flatten().all(|v| v.is_finite()) {
+        return Err("calibration overflow");
+    }
+    Ok(Calibration {
+        loadings,
+        rank,
+        explained_fraction: s.iter().take(rank.min(3)).map(|x| x * x).sum::<f64>()
+            / s.norm_squared(),
+    })
 }

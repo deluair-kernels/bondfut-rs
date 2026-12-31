@@ -134,8 +134,8 @@ pub fn rank(rows: &mut [(&str, Basis)], by: Rank) -> Result<()> {
     }
     rows.sort_unstable_by(|(i, a), (j, b)| {
         match by {
-            Rank::Net => a.net.total_cmp(&b.net),
-            Rank::Repo => b.irr.total_cmp(&a.irr),
+            Rank::Net => a.net.partial_cmp(&b.net).unwrap(),
+            Rank::Repo => b.irr.partial_cmp(&a.irr).unwrap(),
         }
         .then(i.cmp(j))
     });
@@ -155,7 +155,7 @@ pub fn risk(flows: &[(f64, f64)], yield_rate: f64, frequency: u8) -> Result<(f64
         if years <= 0. || amount < 0. || !years.is_finite() || !amount.is_finite() {
             return Err("invalid cash flow");
         }
-        let price = |y: f64| amount * (1. + y / k).powf(-k * years);
+        let price = |y: f64| amount * (-k * years * (y / k).ln_1p()).exp();
         pv += price(yield_rate);
         dv += (price(yield_rate - 0.0001) - price(yield_rate + 0.0001)) / 2.;
     }
@@ -174,7 +174,9 @@ pub fn hedge(
     beta: f64,
 ) -> Result<f64> {
     let n = cash_dv01 * face * factor * beta / (ctd_dv01 * lot);
-    if ctd_dv01 <= 0.
+    if cash_dv01 < 0.
+        || !(ctd_dv01 * lot).is_finite()
+        || ctd_dv01 <= 0.
         || lot <= 0.
         || factor <= 0.
         || !n.is_finite()

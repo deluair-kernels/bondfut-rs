@@ -177,3 +177,162 @@ fn exercise_by_enumeration() {
     near(v.optimal, 3.5);
     assert!(value(&grid[..1]).is_err());
 }
+
+#[test]
+fn boundaries_rounding_and_ex_dividend() {
+    let d = date("2024-03-01");
+    let m = date("2028-05-31");
+    assert_eq!(ZF.factor(d, m, 0.035625), ZF.factor(d, m, 0.03625));
+    assert_eq!(
+        ZF.factor(d, m, 0.035625_f64.next_down()),
+        ZF.factor(d, m, 0.035)
+    );
+    assert_ne!(ZF.factor(d, m, 0.035625), ZF.factor(d, m, 0.035));
+    // JPX before-first 10Y+ schedule changes both payment count and next date.
+    assert_eq!(jgb(0.015, 123, 20, 9, true), jgb(0.015, 123, 21, 3, false));
+    assert!(jgb(0.01, 133, 20, 3, false).is_err());
+    let cum = gilt(0.02, 18, 0.04, 0.02, 0.02, 0.0196).unwrap();
+    let ex = gilt(0.02, 18, 0.04, 0., 0.02, -0.0004).unwrap();
+    assert!((ex - cum - 0.02 * (1. - 1.02_f64.powf(-0.02))).abs() < 1e-7);
+    assert!(Bund.eurex(d, m, 0.03, Some(date("2018-01-01"))).is_err());
+    assert!(Bund.factor(d, m, f64::NAN).is_err());
+    for (c, term, lo, hi) in [
+        (ZF, 63, "2028-05-01", "2028-04-30"),
+        (TN, 120, "2033-08-01", "2033-07-31"),
+        (LongGilt, 132, "2032-12-01", "2032-11-30"),
+        (Jgb, 120, "2031-03-01", "2031-02-28"),
+    ] {
+        let b = Issue {
+            issue: date("2023-01-01"),
+            original_months: term,
+            maturity: date(lo),
+            outstanding: 1_500_000_000,
+            approved: true,
+        };
+        assert!(c.eligible(d, b));
+        assert!(!c.eligible(
+            d,
+            Issue {
+                maturity: date(hi),
+                ..b
+            }
+        ));
+    }
+}
+
+#[test]
+fn special_repo_and_signed_zero_ties() {
+    let trade = Trade {
+        settle: date("2024-02-28"),
+        delivery: date("2024-03-01"),
+        day_basis: 365,
+        clean: 100.,
+        factor: 1.,
+        accrued: -0.1,
+        delivery_accrued: 0.,
+    };
+    let roll = trade
+        .prepare(&[Coupon {
+            paid: trade.delivery,
+            amount: 1.,
+        }])
+        .unwrap();
+    let q = roll.quote(98., -0.02);
+    near(q.carry, 1.1 + 0.02 * 99.9 * 2. / 365.);
+    near(roll.quote(98., q.irr).net, 0.);
+    let mut tied = [
+        ("B", Basis { net: -0., ..q }),
+        ("A", Basis { net: 0., ..q }),
+    ];
+    rank(&mut tied, Rank::Net).unwrap();
+    assert_eq!(tied[0].0, "A");
+    assert!(risk(&[(30., 100.)], -1.9999, 2).is_err());
+    assert!(hedge(1., 1., f64::MAX, f64::MAX, 1., 1.).is_err());
+}
+
+#[test]
+fn covariance_estimators() {
+    use inference::{Se, fit};
+    let pairs: Vec<_> = (0..40)
+        .map(|i| (((i * 7) % 13) as f64, i as f64 - 10.))
+        .collect();
+    let groups: Vec<_> = (0..40).collect();
+    let se = |s| fit(&pairs, s).unwrap().se;
+    near(se(Se::Hac(0)), se(Se::Hc(0)));
+    near(se(Se::Cluster(1, &groups)), se(Se::Hc(1)));
+    near(se(Se::Cluster(2, &groups)), se(Se::Hc(2)));
+    near(
+        se(Se::Cluster(3, &groups)),
+        (39. / 40_f64).sqrt() * se(Se::Hc(3)),
+    );
+    let group: Vec<_> = groups.iter().map(|g| g / 5).collect();
+    let beta = yield_beta(&pairs).unwrap();
+    let jackknife = (0..8)
+        .map(|g| {
+            let omit: Vec<_> = pairs
+                .iter()
+                .zip(&group)
+                .filter(|(_, j)| **j != g)
+                .map(|(p, _)| *p)
+                .collect();
+            (yield_beta(&omit).unwrap() - beta).powi(2)
+        })
+        .sum::<f64>();
+    near(se(Se::Cluster(3, &group)), (7. * jackknife / 8.).sqrt());
+    let boot = Se::Pairs {
+        draws: 200,
+        seed: 42,
+    };
+    assert!(se(boot) > 0.);
+    near(se(boot), se(boot));
+    assert!(fit(&pairs, Se::Cluster(1, &[1; 40])).is_err());
+    assert!(fit(&[(1., 1.), (2., 1.), (3., 1.)], Se::Classical).is_err());
+    assert!(fit(&[(1., 1.), (2., 1.), (3., 2.)], Se::Hc(3)).is_err());
+}
+
+#[test]
+fn joint_pca_covariance_and_rank() {
+    let fit = calibrate(&[vec![-1., 0., 1.], vec![-2., 0., 2.], vec![1., -2., 1.]]).unwrap();
+    assert_eq!(fit.rank, 2);
+    near(fit.explained_fraction, 1.);
+    let cov = |i: usize, j: usize| {
+        (0..3)
+            .map(|k| fit.loadings[i][k] * fit.loadings[j][k])
+            .sum::<f64>()
+    };
+    near(cov(0, 1), 2.);
+    near(cov(2, 2), 3.);
+    near(cov(1, 2), 0.);
+    assert!(calibrate(&[vec![1., 1.]]).is_err());
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/exercise.json");
+    near(files::options(path).unwrap().optimal, 3.5)
+}
+
+#[test]
+fn csv_json_missing_and_invalid_dates() {
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("bondfut-test-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let read = |file: &str, data: &str| {
+        let path = dir.join(file);
+        fs::write(&path, data).unwrap();
+        files::panel(path.to_str().unwrap(), &["x"])
+    };
+    let c = read(
+        "panel.csv",
+        "Date,x,label\n2020-01-01,NA,a\n2020-01-02,2.5,\"test,one\"\n2020-01-03,,b\n",
+    )
+    .unwrap();
+    let j=read("panel.json",r#"[{"Date":"2020-01-01","x":null},{"Date":"2020-01-02","x":2.5},{"Date":"2020-01-03","x":"NaN"}]"#).unwrap();
+    assert_eq!(c.columns, j.columns);
+    assert_eq!((c.skipped, j.skipped), (2, 2));
+    for body in [
+        "2020-01-02,1\n2020-01-02,2",
+        "2020-02-30,3",
+        "2020-02-20,inf",
+        "2020-02-20,str",
+    ] {
+        assert!(read("panel.csv", &format!("Date,x\n{body}")).is_err());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -1,46 +1,29 @@
-use bondfut_core::{Contract, Trade};
+use bondfut_core::history::History;
 use std::{
     hint::black_box,
     io::{self, Write},
     time::Instant,
 };
-const N: usize = 256 * 256;
-fn main() {
-    let d = "2004-09-10".parse().unwrap();
-    let factor = Contract::Bund
-        .factor(d, "2013-07-04".parse().unwrap(), 0.0375)
-        .unwrap();
-    let roll = Trade {
-        settle: "2004-08-25".parse().unwrap(),
-        delivery: d,
-        clean: 96.30,
-        accrued: 3.75 * 52. / 365.,
-        delivery_accrued: 3.75 * 68. / 365.,
-        factor,
-        day_basis: 360,
+fn main() -> io::Result<()> {
+    let book = History::load("data/gsw.csv.gz").unwrap();
+    let mut out = vec![[0.; 2]; book.days()];
+    let mut file = io::BufWriter::new(std::fs::File::create("target/panel.bin")?);
+    for x in book.inputs().into_iter().flatten() {
+        file.write_all(&x.to_le_bytes())?
     }
-    .prepare(&[])
-    .unwrap();
-    let futures: Vec<_> = (0..N)
-        .map(|i| 113.31 + ((i % 256) as f64 - 128.) / 100.)
-        .collect();
-    let rates: Vec<_> = (0..N)
-        .map(|i| 0.021 + ((i / 256) as f64 - 128.) / 10000.)
-        .collect();
-    let (mut net, mut irr) = (vec![0.; N], vec![0.; N]);
+    file.flush()?;
     for run in 0..11 {
         let start = Instant::now();
-        for _ in 0..1024 {
-            roll.sweep(&futures, &rates, &mut net, &mut irr);
-            black_box((&net[..], &irr[..]));
-        }
+        book.quality(&mut out, 4);
+        black_box(&out);
         let elapsed = start.elapsed().as_nanos();
         if run >= 2 {
             eprintln!("{elapsed}")
         }
     }
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    for x in net.iter().chain(&irr) {
-        out.write_all(&x.to_le_bytes()).unwrap()
+    let mut file = io::BufWriter::new(io::stdout().lock());
+    for x in out.iter().flatten() {
+        file.write_all(&x.to_le_bytes())?
     }
+    file.flush()
 }
