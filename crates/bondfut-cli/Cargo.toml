@@ -1,0 +1,18 @@
+[package]
+name = "bondfut-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+default-run = "bondfut"
+
+[dependencies]
+bondfut-core = { path = "../bondfut-core" }
+
+[[bin]]
+name = "bondfut"
+path = "src/main.rs"
+
+[[bin]]
+name = "kernel"
+path = "../../benchmarks/kernel.rs"
